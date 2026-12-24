@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PROVIDERS, PROVIDER_MAP, makeAgent } from "@/lib/providers";
+import { PROVIDERS, PROVIDER_MAP, makeAgent } from "../lib/providers.js";
 
 const STORAGE_KEY = "ai-chatroom-web-v1";
 const KEY_STORAGE = "ai-chatroom-web-keys-v1";
@@ -48,7 +48,6 @@ export default function Home() {
   const [mode, setMode] = useState("friendly");
   const [draft, setDraft] = useState("");
   const [runningAgentId, setRunningAgentId] = useState("");
-  const [serverProviders, setServerProviders] = useState({});
   const [mounted, setMounted] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(true);
   const abortRef = useRef(null);
@@ -56,13 +55,6 @@ export default function Home() {
 
   const activeAgents = useMemo(() => agents.filter((agent) => agent.enabled), [agents]);
   const running = Boolean(runningAgentId);
-
-  useEffect(() => {
-    fetch("/api/chat", { cache: "no-store" })
-      .then((response) => response.ok ? response.json() : null)
-      .then((payload) => setServerProviders(payload?.providers || {}))
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     try {
@@ -155,7 +147,7 @@ export default function Home() {
     for (const agent of activeAgents) {
       if (controller.signal.aborted) break;
       setRunningAgentId(agent.id);
-      if (!agent.apiKey.trim() && !serverProviders[agent.providerId]) {
+      if (!agent.apiKey.trim()) {
         history = [...history, newMessage({ speakerId: agent.id, speakerName: agent.name, text: "API key missing. Open this participant's settings and add a key.", error: true })];
         setMessages(history);
         continue;
@@ -168,7 +160,7 @@ export default function Home() {
           body: JSON.stringify({
             agent: { id: agent.id, name: agent.name, providerId: agent.providerId, model: agent.model },
             apiKey: agent.apiKey,
-            history,
+            history: history.slice(-80),
             systemPrompt,
             maxTokens: mode === "expert" ? 4096 : 2048,
           }),
@@ -214,7 +206,7 @@ export default function Home() {
                   <div className="agentFields">
                     <label>Provider<select value={agent.providerId} onChange={(event) => changeProvider(agent.id, event.target.value)}>{PROVIDERS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
                     <label>Model<input value={agent.model} onChange={(event) => updateAgent(agent.id, { model: event.target.value })}/></label>
-                    <label>API key<input type="password" autoComplete="off" placeholder={serverProviders[agent.providerId] ? "Using Vercel environment key" : "Optional: enter a key for this tab"} value={agent.apiKey} onChange={(event) => updateAgent(agent.id, { apiKey: event.target.value })}/></label>
+                    <label>API key<input type="password" autoComplete="off" placeholder="Enter your provider key for this tab" value={agent.apiKey} onChange={(event) => updateAgent(agent.id, { apiKey: event.target.value })}/></label>
                   </div>
                   <div className="agentFooter"><small>{provider?.note}</small><button className="textButton danger" onClick={() => removeAgent(agent.id)} disabled={agents.length <= 1}>Remove</button></div>
                 </article>
