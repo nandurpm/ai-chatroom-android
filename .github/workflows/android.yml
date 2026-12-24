@@ -3,6 +3,14 @@ on:
   workflow_dispatch:
   push:
     branches: [main, master, "codex/multi-agent-profiles"]
+    # Website-only changes do not need a new debug APK. Manual dispatch remains available.
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew*'
+      - 'scripts/summarize_tests.py'
 permissions:
   contents: write
 jobs:

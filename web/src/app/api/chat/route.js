@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
-import { PROVIDER_MAP } from "@/lib/providers";
+import { NextResponse } from "next/server.js";
+import { PROVIDER_MAP } from "../../../lib/providers.js";
+import { RequestPolicyError, getProvider, requestApiKey, readBoundedJson } from "../../../lib/chat-policy.mjs";
 
 export const runtime = "nodejs";
 export const maxDuration = 90;
@@ -9,61 +10,17 @@ const MAX_TEXT = 40_000;
 const DEFAULT_SYSTEM_PROMPT =
   "You are one participant in a group AI chatroom. Reply to the user's latest request while considering useful points from other participants. Do not pretend to be the other agents. Be concise unless detail is useful.";
 
-const SERVER_KEY_ENV = {
-  groq: ["GROQ_API_KEY"],
-  openrouter: ["OPENROUTER_API_KEY"],
-  google: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-  huggingface: ["HF_TOKEN", "HUGGINGFACE_API_KEY", "HF_API_KEY"],
-  nvidia: ["NVIDIA_API_KEY"],
-};
-
 class ProviderHttpError extends Error {
-  constructor(status, providerId, detail = "") {
+  constructor(status, providerId) {
     super(`PROVIDER_HTTP_${status}`);
     this.name = "ProviderHttpError";
     this.status = status;
     this.providerId = providerId;
-    this.detail = detail;
   }
 }
 
 function cleanText(value, max = MAX_TEXT) {
   return typeof value === "string" ? value.slice(0, max) : "";
-}
-
-function normalizeSecret(value, envName = "") {
-  let secret = typeof value === "string" ? value.trim() : "";
-  if (!secret) return "";
-
-  if ((secret.startsWith('"') && secret.endsWith('"')) || (secret.startsWith("'") && secret.endsWith("'"))) {
-    secret = secret.slice(1, -1).trim();
-  }
-
-  const assignmentPrefixes = [`${envName}=`, `export ${envName}=`];
-  for (const prefix of assignmentPrefixes) {
-    if (envName && secret.startsWith(prefix)) {
-      secret = secret.slice(prefix.length).trim();
-      break;
-    }
-  }
-
-  if ((secret.startsWith('"') && secret.endsWith('"')) || (secret.startsWith("'") && secret.endsWith("'"))) {
-    secret = secret.slice(1, -1).trim();
-  }
-
-  return secret.replace(/^Bearer\s+/i, "").trim();
-}
-
-function serverApiKey(providerId) {
-  for (const name of SERVER_KEY_ENV[providerId] || []) {
-    const secret = normalizeSecret(process.env[name], name);
-    if (secret) return secret;
-  }
-  return "";
-}
-
-function configuredServerProviders() {
-  return Object.fromEntries(Object.keys(SERVER_KEY_ENV).map((providerId) => [providerId, Boolean(serverApiKey(providerId))]));
 }
 
 function normalizeAnswerText(value) {
@@ -136,36 +93,17 @@ function friendlyError(status) {
 }
 
 async function providerFailure(response, provider) {
-  let detail = "";
-  try {
-    const raw = await response.text();
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        detail = cleanText(
-          parsed?.error?.message || parsed?.error?.detail || parsed?.message || parsed?.detail || "",
-          500,
-        ).trim();
-      } catch {
-        detail = cleanText(raw, 500).trim();
-      }
-    }
-  } catch {}
-  throw new ProviderHttpError(response.status, provider.id, detail);
+  // Upstream error bodies may echo request headers or user content. Never forward them.
+  await response.body?.cancel().catch(() => {});
+  throw new ProviderHttpError(response.status, provider.id);
 }
 
 function providerErrorMessage(error, provider) {
-  if (error instanceof ProviderHttpError) {
-    const base = `${provider?.label || "Provider"}: ${friendlyError(error.status)}`;
-    return error.detail ? `${base} ${error.detail}` : base;
-  }
-  if (error?.name === "TimeoutError" || error?.name === "AbortError") return "The provider timed out before replying.";
-  if (error instanceof Error && error.message === "EMPTY_RESPONSE") return "The provider returned no answer text.";
-  return "Unable to complete this AI reply.";
+  return `${provider?.label || "Provider"}: ${friendlyError(error.status)}`;
 }
 
 export async function GET() {
-  return NextResponse.json({ providers: configuredServerProviders() }, {
+  return NextResponse.json({ providers: {}, keyMode: "bring-your-own-key" }, {
     headers: { "Cache-Control": "no-store" },
   });
 }
@@ -248,8 +186,8 @@ async function callProvider(provider, agent, history, systemPrompt, apiKey, maxT
 
 export async function POST(request) {
   try {
-    const body = await request.json();
-    const provider = PROVIDER_MAP[body?.agent?.providerId];
+    const body = await readBoundedJson(request);
+    const provider = getProvider(PROVIDER_MAP, body?.agent?.providerId);
     if (!provider) return NextResponse.json({ error: "Unsupported provider." }, { status: 400 });
 
     const agent = {
@@ -261,8 +199,7 @@ export async function POST(request) {
       return NextResponse.json({ error: "Participant configuration is incomplete." }, { status: 400 });
     }
 
-    const apiKey = serverApiKey(provider.id) || normalizeSecret(cleanText(body?.apiKey, 10_000));
-    if (!apiKey) return NextResponse.json({ error: "Add an API key for this participant." }, { status: 400 });
+    const apiKey = requestApiKey(body?.apiKey);
 
     const maxTokens = Math.min(Math.max(Number(body?.maxTokens) || 2048, 128), 8192);
     const history = sanitizeHistory(body?.history);
@@ -273,6 +210,9 @@ export async function POST(request) {
     const text = await callProvider(provider, agent, history, systemPrompt, apiKey, maxTokens, signal);
     return NextResponse.json({ text });
   } catch (error) {
+    if (error instanceof RequestPolicyError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
     const message = error instanceof Error ? error.message : "";
     if (message === "API_KEY_REQUIRED") {
       return NextResponse.json({ error: "Add an API key for this participant." }, { status: 400 });
